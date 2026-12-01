@@ -55,6 +55,10 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
 #chips{display:flex;gap:6px;flex-wrap:wrap}
 #spd button{padding:6px 11px}
 #chips button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+:root[data-theme="sepia"]{--bg:#f4ecd8;--fg:#3b2f20;--muted:#7a6a4f;--card:#fbf5e6;--line:#dccfb0;--accent:#b45309;--hl:#f3d9a4;--hlfg:#3b2f20;color-scheme:light}
+#corner{position:fixed;right:max(10px,env(safe-area-inset-right,0px));bottom:calc(var(--barh,150px) + 10px);z-index:6;display:flex;gap:6px;align-items:center;font:600 13px system-ui,sans-serif}
+#corner button{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;color:var(--fg);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+#corner button[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -70,13 +74,14 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
     <div class="row">
       <input id="q" type="search" placeholder="Buscar no texto…">
       <button id="qp" title="Resultado anterior">▲</button><button id="qn" title="Próximo resultado">▼</button><span id="hits"></span>
-      <input id="pg" type="number" min="1" placeholder="pág."><button id="gp">Ir</button>
+      <input id="pg" type="number" min="1" placeholder="pág." title="Página atual: edite e toque em Ir para pular"><button id="gp">Ir</button>
     </div>
-    <div class="row"><label>Ler até o fim da página <input id="endpg" type="number" min="1" placeholder="—"></label></div>
+    <div class="row"><label>Ler até o fim da página <input id="endpg" type="number" min="1" placeholder="—"></label><button class="ep" data-n="10" title="Ler 10 páginas a partir da atual">10 pág.</button><button class="ep" data-n="30" title="Ler 30 páginas a partir da atual">30 pág.</button><button class="ep" data-n="50" title="Ler 50 páginas a partir da atual">50 pág.</button></div>
   </div>
   <div id="doc"></div>
 </main>
 
+<div id="corner"><button id="viewbadge" hidden title="Tocar para ler a partir desta página">👁 pág. 1</button><button id="pgbadge" hidden title="Voltar ao ponto de leitura">Pág. 1</button><button id="theme" title="Trocar tema">🌓</button></div>
 <div id="bar"><div class="in">
   <div class="row">
     <button id="prev" disabled title="Frase anterior">⏮</button>
@@ -106,6 +111,38 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
   function load(k){try{return localStorage.getItem("ouvirpdf:"+k)}catch(e){return null}}
   function say(m){var n=$("note");if(m){n.style.display="block";n.textContent=m}else n.style.display="none"}
   function norm(s){return s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()}
+
+  /* ---------- Tema e canto ---------- */
+  var totalPages=0,THEMES=["auto","light","sepia","dark"],ICON={auto:"🌓",light:"☀️",sepia:"📜",dark:"🌙"},NAME={auto:"automático",light:"claro",sepia:"sépia",dark:"escuro"};
+  function applyTheme(t){
+    if(t==="auto")document.documentElement.removeAttribute("data-theme");else document.documentElement.setAttribute("data-theme",t);
+    $("theme").textContent=ICON[t];$("theme").title="Tema: "+NAME[t]+" (toque para trocar)";
+    store("theme",t);
+  }
+  var th0=load("theme");if(THEMES.indexOf(th0)<0)th0="auto";applyTheme(th0);
+  $("theme").onclick=function(){var c=load("theme")||"auto";applyTheme(THEMES[(THEMES.indexOf(c)+1)%THEMES.length])};
+  function barH(){document.documentElement.style.setProperty("--barh",$("bar").offsetHeight+"px")}
+  barH();window.addEventListener("resize",barH);
+  try{new ResizeObserver(barH).observe($("bar"))}catch(e){}
+  $("pgbadge").onclick=function(){userScrollUntil=0;mark(true)};
+
+  var userScrollUntil=0,viewPage=0,io=null;
+  function userScrolled(){userScrollUntil=Date.now()+15000}
+  ["wheel","touchmove"].forEach(function(ev){window.addEventListener(ev,userScrolled,{passive:true})});
+  window.addEventListener("keydown",function(e){if(["PageUp","PageDown","Home","End","ArrowUp","ArrowDown"].indexOf(e.code)>=0)userScrolled()});
+  function updateTags(){
+    var s=sents[idx],b=$("viewbadge");
+    if(!viewPage||!s||viewPage===s.p){b.hidden=true;return}
+    b.hidden=false;b.textContent="👁 pág. "+viewPage+" · ler daqui";
+  }
+  function watchPages(){
+    if(io)io.disconnect();viewPage=0;
+    try{
+      io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){viewPage=+e.target.dataset.p;updateTags()}})},{rootMargin:"-30% 0px -65% 0px"});
+      document.querySelectorAll(".page").forEach(function(d){io.observe(d)});
+    }catch(e){}
+  }
+  $("viewbadge").onclick=function(){var p=viewPage;if(p&&pageStart[p]!==undefined&&pageStart[p]<sents.length)go(pageStart[p])};
 
   /* ---------- Vozes ---------- */
   function isBR(v){return v.lang.replace("_","-").toLowerCase()==="pt-br"}
@@ -231,7 +268,7 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
 
   async function openPDF(f){
     saveBook(f,f.name+":"+f.size);
-    stop();sents=[];chapters=[];pageStart=[];idx=0;$("doc").innerHTML="";$("tools").hidden=true;
+    stop();sents=[];chapters=[];pageStart=[];idx=0;$("doc").innerHTML="";$("tools").hidden=true;$("pgbadge").hidden=true;
     var st=$("status");st.textContent="Lendo “"+f.name+"”…";
     try{
       var pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,N=pdf.numPages,all=[];
@@ -263,7 +300,7 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
       var frag=document.createDocumentFragment(),heurChaps=[],carry="";
       for(var pn=1;pn<=N;pn++){
         pageStart[pn]=sents.length;
-        var div=document.createElement("div");div.className="page";
+        var div=document.createElement("div");div.className="page";div.dataset.p=pn;
         div.innerHTML="<h3>Página "+pn+"</h3>";
         var para=document.createElement("p"),blocks=[],buf=carry,cont=!!carry;carry="";
         var Lp=all[pn-1];
@@ -302,16 +339,17 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
       }
       pageStart[N+1]=sents.length;
       for(var q=N;q>=1;q--){if(pageStart[q]>=pageStart[q+1])pageStart[q]=pageStart[q+1]}
-      $("doc").appendChild(frag);
+      $("doc").appendChild(frag);watchPages();
       if(useOutline){
         ol.forEach(function(c){var s=pageStart[c.page];if(s!==undefined&&s<sents.length)chapters.push({title:c.title,start:s})});
         chapters.sort(function(a,b){return a.start-b.start});
       }else chapters=heurChaps;
       buildChapters();
       st.textContent=sents.length?(f.name+" · "+N+" páginas · "+sents.length+" trechos"):"Este PDF não tem texto selecionável (provavelmente escaneado). Seria preciso OCR.";
-      key=f.name+":"+f.size;store("total:"+key,sents.length);store("opened:"+key,Date.now());renderLibrary();endPage=+load("end:"+key)||0;$("endpg").value=endPage||"";
+      key=f.name+":"+f.size;totalPages=N;store("total:"+key,sents.length);store("opened:"+key,Date.now());renderLibrary();endPage=+load("end:"+key)||0;$("endpg").value=endPage||"";
       var saved=parseInt(load("pos:"+key)||"0",10);
       idx=(saved>0&&saved<sents.length)?saved:0;
+      if(endPage&&sents[idx]&&sents[idx].p>endPage){endPage=0;$("endpg").value="";store("end:"+key,"")}
       $("tools").hidden=!sents.length;$("pg").max=N;
       ui();mark(false);
     }catch(e){st.textContent="Não consegui abrir este PDF ("+(e&&e.message||e)+")."}
@@ -397,7 +435,14 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
     if(s!==undefined&&s<sents.length)go(s);
   }
   $("gp").onclick=gotoPage;
-  $("endpg").onchange=function(){endPage=parseInt($("endpg").value,10)||0;if(key)store("end:"+key,endPage||"")};
+  $("endpg").onchange=function(){
+    endPage=parseInt($("endpg").value,10)||0;if(key)store("end:"+key,endPage||"");
+    if(endPage&&sents[idx]&&endPage<sents[idx].p)say("Atenção: o limite ("+endPage+") é anterior à página atual ("+sents[idx].p+").");else say("");
+  };
+  [].forEach.call(document.querySelectorAll(".ep"),function(b){b.onclick=function(){
+    var s=sents[idx];if(!s)return;
+    $("endpg").value=Math.min(totalPages||9999,s.p+(+b.dataset.n)-1);$("endpg").onchange();
+  }});
   $("pg").onkeydown=function(e){if(e.key==="Enter")gotoPage()};
 
   /* ---------- Piper (IA local) ---------- */
@@ -472,8 +517,11 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
   function mark(scroll){
     document.querySelectorAll(".s.on").forEach(function(e){e.classList.remove("on")});
     var s=sents[idx];if(!s)return;
-    s.el.classList.add("on");
-    if(scroll)s.el.scrollIntoView({block:"center",behavior:"smooth"});
+    s.el.classList.add("on");$("pgbadge").hidden=false;var follow=Date.now()>userScrollUntil;
+    $("pgbadge").textContent="Pág. "+s.p+(totalPages?" / "+totalPages:"")+(follow?"":" ↩");
+    if(document.activeElement!==$("pg"))$("pg").value=s.p;
+    if(scroll&&follow)s.el.scrollIntoView({block:"center",behavior:"smooth"});
+    updateTags();
     if(key)store("pos:"+key,idx);
     syncChapter();ui();
     try{navigator.mediaSession.metadata=new MediaMetadata({title:s.t.slice(0,70),artist:"Ouvir PDF"})}catch(e){}
@@ -482,7 +530,7 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
     var gap=(sents[idx]||{}).gap||0;wordPos=0;
     if(!gap&&isPiper())gap=120;
     var nx=sents[idx+1];
-    if(endPage&&(!nx||nx.p>endPage)){if(nx){idx++;mark(false)}stop();say("Parei ao fim da página "+endPage+".");return}
+    if(endPage&&(!nx||nx.p>endPage)){if(nx){idx++;mark(false)}stop();var ep=endPage;endPage=0;$("endpg").value="";if(key)store("end:"+key,"");say("Parei ao fim da página "+ep+". Defina um novo limite para continuar dali.");return}
     if(idx>=sents.length-1){stop();idx=0;mark(false);return}
     var my=token;idx++;mark(true);
     setTimeout(function(){if(my===token&&playing)speak()},gap);
@@ -523,6 +571,7 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
     var off=wordPos,wi=wordIdx;stop();wordPos=off;wordIdx=wi;
   }
   function resume(){
+    userScrollUntil=0;
     if(endPage&&sents[idx]&&sents[idx].p>endPage){say("A página final ("+endPage+") vem antes da posição atual. Altere o limite.");return}
     if(isPiper()&&pausedPiper===idx){
       playing=true;ui();
@@ -533,7 +582,7 @@ label{color:var(--muted);display:flex;align-items:center;gap:6px}
   }
   function stop(){playing=false;token++;synth.cancel();try{audioEl.pause()}catch(e){}ui()}
   function restart(){if(playing&&!isPiper())speak(wordIdx===idx?wordPos:0)}
-  function go(i){idx=Math.max(0,Math.min(sents.length-1,i));if(playing)speak();else mark(true)}
+  function go(i){userScrollUntil=0;idx=Math.max(0,Math.min(sents.length-1,i));if(playing)speak();else mark(true)}
   $("play").onclick=function(){
     if(!sents.length)return;
     if(playing)pause();else resume()
